@@ -9,6 +9,7 @@ import queue
 import re
 import subprocess
 import threading
+import time
 from uuid import uuid4
 import warnings
 
@@ -21,6 +22,7 @@ from ocr_pool.mixed_lab import fluorescence_split
 from ocr_pool.pft_api import pft_crop_evidence
 from ocr_pool.workflow import venv_python
 from .intake import MAX_IMAGE, MAX_BATCH, FORMATS, ROOT
+from .store import now
 
 AUTOMATIC_SECTIONS = {'detected_diagnostic_report_sections', 'detected_ecg_report_sections',
                       'detected_echo_report_sections'}
@@ -130,7 +132,8 @@ class PrivacyProposals:
             folder = self.root / job_id
             folder.mkdir(parents=True)
             (folder / 'source').write_bytes(body)
-            job = dict(job_id=job_id, sha256=sha256, size=size, status='queued', source_bytes=len(body))
+            job = dict(job_id=job_id, sha256=sha256, size=size, status='queued', source_bytes=len(body),
+                       created_at_utc=now(), started_at_utc=None, completed_at_utc=None, duration_ms=None)
             self.jobs[job_id] = job
             self.by_hash[sha256] = job_id
             self.total_bytes += len(body)
@@ -166,8 +169,9 @@ class PrivacyProposals:
             if job_id is None or self.stop.is_set():
                 return
             folder = self.root / job_id
+            started_mono = time.monotonic()
             with self.lock:
-                self.jobs[job_id]['status'] = 'processing'
+                self.jobs[job_id].update(status='processing', started_at_utc=now())
             try:
                 direct = prototype_direct_llm(self.workspace)
                 if direct:
@@ -211,10 +215,14 @@ class PrivacyProposals:
                 else:
                     automatic = automatic_plan(result, job_id, force=test_auto_send(self.workspace))
                 with self.lock:
-                    self.jobs[job_id].update(status='completed', proposal=result, automatic_plan=automatic)
+                    self.jobs[job_id].update(
+                        status='completed', proposal=result, automatic_plan=automatic,
+                        completed_at_utc=now(), duration_ms=round(max(0.0, (time.monotonic() - started_mono) * 1000), 2))
             except Exception:
                 with self.lock:
-                    self.jobs[job_id].update(status='failed', error='Chưa tự tìm được vùng cắt. Hãy chọn vùng bằng tay hoặc thử lại.')
+                    self.jobs[job_id].update(
+                        status='failed', error='Chưa tự tìm được vùng cắt. Hãy chọn vùng bằng tay hoặc thử lại.',
+                        completed_at_utc=now(), duration_ms=round(max(0.0, (time.monotonic() - started_mono) * 1000), 2))
             finally:
                 with self.lock:
                     self.total_bytes -= self.jobs[job_id]['source_bytes']

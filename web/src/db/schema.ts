@@ -1,4 +1,5 @@
 import {
+  type AnyPgColumn,
   boolean,
   index,
   integer,
@@ -185,6 +186,11 @@ export const auditLogs = pgTable(
     action: text("action").notNull(),
     targetType: text("target_type").notNull(),
     targetId: text("target_id"),
+    patientProfileId: uuid("patient_profile_id").references(
+      (): AnyPgColumn => patientProfiles.id,
+      { onDelete: "set null" }
+    ),
+    studyId: text("study_id"),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
     metadataJson: jsonb("metadata_json")
@@ -196,6 +202,8 @@ export const auditLogs = pgTable(
   (table) => [
     index("audit_logs_actor_created_idx").on(table.actorUserId, table.createdAt),
     index("audit_logs_action_created_idx").on(table.action, table.createdAt),
+    index("audit_logs_patient_created_idx").on(table.patientProfileId, table.createdAt),
+    index("audit_logs_study_created_idx").on(table.studyId, table.createdAt),
   ]
 );
 
@@ -355,4 +363,114 @@ export const uploadedDocuments = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index("uploaded_documents_submission_idx").on(table.submissionId)]
+);
+
+// -----------------------------------------------------------------------------
+// 8. AI Pipeline Telemetry & PII-Free Field Edit Analytics
+// -----------------------------------------------------------------------------
+export type AiPipelineRunStatus =
+  | "privacy_check"
+  | "privacy_review"
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed";
+
+export const aiPipelineRuns = pgTable(
+  "ai_pipeline_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    submissionId: uuid("submission_id").references(() => crfSubmissions.id, {
+      onDelete: "cascade",
+    }),
+    patientProfileId: uuid("patient_profile_id").references(
+      () => patientProfiles.id,
+      { onDelete: "set null" }
+    ),
+    studyId: text("study_id"),
+    pipelineIntakeId: text("pipeline_intake_id").unique(),
+    pipelineCaseId: text("pipeline_case_id"),
+    engine: text("engine").notNull().default("gemini"),
+    modelName: text("model_name"),
+    status: text("status")
+      .$type<AiPipelineRunStatus>()
+      .notNull()
+      .default("queued"),
+    documentCount: integer("document_count").notNull().default(0),
+    ocrDurationMs: real("ocr_duration_ms"),
+    deidDurationMs: real("deid_duration_ms"),
+    aiExtractionDurationMs: real("ai_extraction_duration_ms"),
+    totalDurationMs: real("total_duration_ms"),
+    deidBlockedCount: integer("deid_blocked_count").notNull().default(0),
+    deidHeldCount: integer("deid_held_count").notNull().default(0),
+    extractedFieldCount: integer("extracted_field_count").notNull().default(0),
+    autoReviewEligibleCount: integer("auto_review_eligible_count")
+      .notNull()
+      .default(0),
+    ocrAgreementCount: integer("ocr_agreement_count").notNull().default(0),
+    ocrDisagreementCount: integer("ocr_disagreement_count").notNull().default(0),
+    reviewedFieldCount: integer("reviewed_field_count").notNull().default(0),
+    unchangedFieldCount: integer("unchanged_field_count").notNull().default(0),
+    editedFieldCount: integer("edited_field_count").notNull().default(0),
+    manualEntryCount: integer("manual_entry_count").notNull().default(0),
+    accuracyRate: real("accuracy_rate"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_pipeline_runs_submission_idx").on(table.submissionId),
+    index("ai_pipeline_runs_patient_idx").on(table.patientProfileId),
+    index("ai_pipeline_runs_study_idx").on(table.studyId),
+    index("ai_pipeline_runs_case_idx").on(table.pipelineCaseId),
+    index("ai_pipeline_runs_created_idx").on(table.createdAt),
+    index("ai_pipeline_runs_engine_idx").on(table.engine, table.modelName),
+  ]
+);
+
+export type AiFieldEditSource =
+  | "crf_approve"
+  | "submission_patch"
+  | "pipeline_sync";
+
+export type AiFieldEditKind =
+  | "corrected"
+  | "manual_entry"
+  | "manual_crf"
+  | "overridden"
+  | "rejected"
+  | "tier_changed";
+
+/** Strictly PII-free field-level edit log (no raw values, no names, no reasons). */
+export const aiFieldEdits = pgTable(
+  "ai_field_edits",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    runId: uuid("run_id").references(() => aiPipelineRuns.id, {
+      onDelete: "cascade",
+    }),
+    submissionId: uuid("submission_id")
+      .notNull()
+      .references(() => crfSubmissions.id, { onDelete: "cascade" }),
+    patientProfileId: uuid("patient_profile_id")
+      .notNull()
+      .references(() => patientProfiles.id, { onDelete: "cascade" }),
+    studyId: text("study_id"),
+    fieldCode: text("field_code").notNull(),
+    fieldSection: text("field_section").notNull(),
+    editSource: text("edit_source").$type<AiFieldEditSource>().notNull(),
+    editKind: text("edit_kind").$type<AiFieldEditKind>().notNull(),
+    aiConfidence: real("ai_confidence"),
+    actorUserId: uuid("actor_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_field_edits_run_idx").on(table.runId),
+    index("ai_field_edits_submission_idx").on(table.submissionId),
+    index("ai_field_edits_patient_idx").on(table.patientProfileId, table.createdAt),
+    index("ai_field_edits_field_idx").on(table.fieldCode, table.fieldSection),
+  ]
 );

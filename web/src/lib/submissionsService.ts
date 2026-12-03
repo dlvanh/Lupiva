@@ -10,10 +10,17 @@ import {
 } from "@/data/crfData";
 import { getDb, type DatabaseClient } from "@/db";
 import {
+  aiFieldEdits,
+  aiPipelineRuns,
   crfSubmissions,
   patientProfiles,
   uploadedDocuments,
 } from "@/db/schema";
+import {
+  diffSubmissionEdits,
+  upsertAiPipelineRun,
+} from "@/lib/aiTelemetry";
+import { writeAuditLog } from "@/lib/audit";
 import { AuthError, type AuthenticatedUserDTO } from "@/lib/auth";
 import type { PipelineStatus } from "@/db/schema";
 import type { CrfView } from "@/lib/crfApproval";
@@ -43,6 +50,7 @@ import { callPipeline } from "@/lib/pipeline";
 export interface SubmissionItemDTO {
   record: SleCrfPatientRecord;
   dbSubmissionId: string;
+  patientProfileId?: string;
   submittedAtIso: string;
   ocrSummary: OcrTierCounts;
   /** Python backend hand-off; specialists also see pipelineError. */
@@ -709,6 +717,7 @@ export async function createPatientSubmission(params: {
   return {
     record: hydrated,
     dbSubmissionId: submissionId,
+    patientProfileId: profileId,
     submittedAtIso: now.toISOString(),
     ocrSummary: getOcrTierCounts(hydrated),
     pipelineStatus: "none",
@@ -753,7 +762,18 @@ export async function updateSubmissionRecord(params: {
     .select({
       submissionId: crfSubmissions.id,
       legacyRecordKey: crfSubmissions.legacyRecordKey,
+      status: crfSubmissions.status,
       submittedAt: crfSubmissions.submittedAt,
+      signedOffByName: crfSubmissions.signedOffByName,
+      signedOffRole: crfSubmissions.signedOffRole,
+      hivStatusEncrypted: crfSubmissions.hivStatusEncrypted,
+      medicalHistoryJson: crfSubmissions.medicalHistoryJson,
+      organsDamageJson: crfSubmissions.organsDamageJson,
+      ocrFieldsJson: crfSubmissions.ocrFieldsJson,
+      antibodyBlotsJson: crfSubmissions.antibodyBlotsJson,
+      eularAcrJson: crfSubmissions.eularAcrJson,
+      sledai2kJson: crfSubmissions.sledai2kJson,
+      lastUpdatedAt: crfSubmissions.lastUpdatedAt,
       pipelineIntakeId: crfSubmissions.pipelineIntakeId,
       profileId: patientProfiles.id,
       studyIdEncrypted: patientProfiles.studyIdEncrypted,
@@ -775,6 +795,36 @@ export async function updateSubmissionRecord(params: {
   if (!existing) {
     return null;
   }
+
+  const utcOffset = params.utcOffsetMinutes ?? 420;
+  const beforeRecord = rehydrateSleCrfRecord(
+    {
+      submissionId: existing.submissionId,
+      legacyRecordKey: existing.legacyRecordKey,
+      status: existing.status,
+      submittedAt: existing.submittedAt,
+      signedOffByName: existing.signedOffByName,
+      signedOffRole: existing.signedOffRole,
+      hivStatusEncrypted: existing.hivStatusEncrypted,
+      medicalHistoryJson: existing.medicalHistoryJson,
+      organsDamageJson: existing.organsDamageJson,
+      ocrFieldsJson: existing.ocrFieldsJson,
+      antibodyBlotsJson: existing.antibodyBlotsJson,
+      eularAcrJson: existing.eularAcrJson,
+      sledai2kJson: existing.sledai2kJson,
+      lastUpdatedAt: existing.lastUpdatedAt,
+      profileId: existing.profileId,
+      studyIdEncrypted: existing.studyIdEncrypted,
+      patientNameEncrypted: existing.patientNameEncrypted,
+      icfSignedDateEncrypted: existing.icfSignedDateEncrypted,
+      age: existing.age,
+      gender: existing.gender,
+      heightCm: existing.heightCm,
+      weightKg: existing.weightKg,
+    },
+    [],
+    utcOffset
+  );
 
   const now = new Date();
   const next = params.updatedRecord;
@@ -881,7 +931,6 @@ export async function updateSubmissionRecord(params: {
     isImage: d.isImage,
   }));
 
-  const utcOffset = params.utcOffsetMinutes ?? 420;
   const hydrated = rehydrateSleCrfRecord(
     {
       submissionId: existing.submissionId,
@@ -911,9 +960,89 @@ export async function updateSubmissionRecord(params: {
     utcOffset
   );
 
+  if (!isApproved || !existing.pipelineIntakeId) {
+    const diffedEdits = diffSubmissionEdits(beforeRecord, next);
+    if (diffedEdits.length > 0) {
+      const [run] = await db
+        .select()
+        .from(aiPipelineRuns)
+        .where(eq(aiPipelineRuns.submissionId, existing.submissionId))
+        .orderBy(desc(aiPipelineRuns.createdAt))
+        .limit(1);
+
+      await db.insert(aiFieldEdits).values(
+        diffedEdits.map((edit) => ({
+          runId: run?.id ?? null,
+          submissionId: existing.submissionId,
+          patientProfileId: existing.profileId,
+          studyId: hydrated.studyId,
+          fieldCode: edit.fieldCode,
+          fieldSection: edit.fieldSection,
+          editSource: edit.editSource,
+          editKind: edit.editKind,
+          aiConfidence: edit.aiConfidence,
+          actorUserId: params.user.id,
+        }))
+      );
+
+      if (run) {
+        const manualAdds = diffedEdits.filter(
+          (e) => e.editKind === "manual_entry"
+        ).length;
+        const nonManualEditAdds = diffedEdits.filter(
+          (e) => e.editKind !== "tier_changed" && e.editKind !== "manual_entry"
+        ).length;
+        const nextEdited = run.editedFieldCount + nonManualEditAdds;
+        const nextManual = run.manualEntryCount + manualAdds;
+        const totalEditsNow = nextEdited + nextManual;
+        const totalExtracted = Math.max(
+          run.extractedFieldCount,
+          next.ocrFields.filter((f) => !f.notReturnedByOcr).length
+        );
+        const reviewed = Math.max(run.reviewedFieldCount, totalEditsNow);
+        const unchanged = Math.max(0, reviewed - totalEditsNow);
+        await upsertAiPipelineRun(
+          {
+            submissionId: existing.submissionId,
+            patientProfileId: existing.profileId,
+            studyId: hydrated.studyId,
+            pipelineIntakeId: run.pipelineIntakeId,
+            status: run.status,
+            extractedFieldCount: totalExtracted,
+            reviewedFieldCount: reviewed,
+            unchangedFieldCount: unchanged,
+            editedFieldCount: nextEdited,
+            manualEntryCount: nextManual,
+          },
+          db
+        );
+      }
+
+      await writeAuditLog(
+        {
+          actorUserId: params.user.id,
+          actorRole: params.user.role,
+          action: "ai_performance.field_edited",
+          targetType: "crf_submission",
+          targetId: existing.submissionId,
+          patientProfileId: existing.profileId,
+          studyId: hydrated.studyId,
+          metadata: {
+            runId: run?.id ?? null,
+            editedCount: diffedEdits.length,
+            fieldCodes: diffedEdits.slice(0, 25).map((e) => e.fieldCode),
+            sections: Array.from(new Set(diffedEdits.map((e) => e.fieldSection))),
+          },
+        },
+        db
+      );
+    }
+  }
+
   return {
     record: hydrated,
     dbSubmissionId: existing.submissionId,
+    patientProfileId: existing.profileId,
     submittedAtIso: existing.submittedAt.toISOString(),
     ocrSummary: getOcrTierCounts(hydrated),
     pipelineIntakeId: saved.pipelineIntakeId,

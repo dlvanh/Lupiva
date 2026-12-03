@@ -13,6 +13,11 @@ import { z } from "zod";
 import { completeReviewPayload } from "@/lib/crfApproval";
 import { withoutHidden, type CrfViewWithSources } from "@/lib/crfEvidence";
 import { approvedCriteria } from "@/lib/crfForm";
+import {
+  recordCrfApprovalMetrics,
+  type CrfApprovalReceipt,
+  type PythonAiPerformanceResponse,
+} from "@/lib/aiTelemetry";
 
 export const PIPELINE_URL = (process.env.PIPELINE_URL ?? "http://127.0.0.1:8881").replace(/\/+$/, "");
 
@@ -31,6 +36,7 @@ export const PIPELINE_GET: Record<string, readonly UserRole[]> = {
   "/asset": ["specialist"],
   "/api/exports/options": ["specialist"],
   "/api/exports/download": ["specialist"],
+  "/api/metrics/ai-performance": ["admin"],
 };
 
 /**
@@ -130,10 +136,11 @@ export async function callPipeline(
   path: string,
   query: URLSearchParams,
   body: { json?: Record<string, unknown>; raw?: ArrayBuffer } | null,
-  user: { name: string; role: UserRole },
+  user: { id?: string; name: string; role: UserRole },
 ): Promise<PipelineResponse> {
   const url = PIPELINE_URL + path + (query.size ? "?" + query.toString() : "");
   let jsonBody = body?.json;
+  let approvedView: (CrfViewWithSources & { score_form?: Record<string, { field_id: string }[]>; auto_review?: { eligible?: number }; model?: string | null }) | null = null;
   if (method === "POST" && path === "/api/crf/approve" && jsonBody && Object.hasOwn(jsonBody, "expected_review_sha256")) {
     const parsed = approvalChanges.safeParse(jsonBody);
     if (!parsed.success) return approvalError(400, "Invalid CRF approval changes.");
@@ -141,7 +148,8 @@ export async function callPipeline(
     const params = new URLSearchParams({ case_id: changes.case_id });
     const response = await fetch(`${PIPELINE_URL}/api/crf?${params}`, { cache: "no-store", redirect: "error" });
     if (!response.ok) return pipelineResponse(response);
-    const view = (await response.json()) as CrfViewWithSources & { score_form?: Record<string, { field_id: string }[]> };
+    const view = (await response.json()) as CrfViewWithSources & { score_form?: Record<string, { field_id: string }[]>; auto_review?: { eligible?: number }; model?: string | null };
+    approvedView = view;
     if (
       view.source_snapshot !== changes.source_snapshot || view.draft_sha256 !== changes.draft_sha256 ||
       (view.review_sha256 ?? null) !== changes.expected_review_sha256
@@ -186,5 +194,47 @@ export async function callPipeline(
     // The backend issues a new token when it restarts.
     response = await send(await reviewToken(true));
   }
-  return pipelineResponse(response);
+  const result = await pipelineResponse(response);
+  if (method === "POST" && path === "/api/crf/approve" && result.status === 200) {
+    try {
+      const receipt = JSON.parse(new TextDecoder().decode(result.body)) as CrfApprovalReceipt;
+      const caseId = String(receipt.case_id ?? jsonBody?.case_id ?? "");
+      if (caseId && receipt.values) {
+        await recordCrfApprovalMetrics({
+          caseId,
+          view: approvedView,
+          receipt,
+          actorUserId: user.id ?? null,
+          actorRole: user.role,
+        });
+      }
+    } catch {
+      // Telemetry capture must never fail an already-committed CRF approval or DB-less unit test.
+    }
+  }
+  return result;
+}
+
+/** Server-side read of Python `/api/metrics/ai-performance` for admin analytics sync; returns null when offline. */
+export async function fetchPythonAiPerformanceMetrics(params: {
+  caseId?: string;
+  limit?: number;
+} = {}): Promise<PythonAiPerformanceResponse | null> {
+  try {
+    const query = new URLSearchParams();
+    if (params.caseId) query.set("case_id", params.caseId);
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
+    const response = await callPipeline(
+      "GET",
+      "/api/metrics/ai-performance",
+      query,
+      null,
+      { name: "Admin Analytics", role: "admin" },
+    );
+    if (response.status !== 200) return null;
+    const text = new TextDecoder().decode(response.body);
+    return JSON.parse(text) as PythonAiPerformanceResponse;
+  } catch {
+    return null;
+  }
 }

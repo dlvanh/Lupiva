@@ -13,7 +13,18 @@ import type {
   AdminTelemetryDTO,
   AdminUpdateAccountInput,
 } from "@/lib/adminService";
+import type {
+  AdminAiPerformanceResult,
+  PatientAiPerformanceDeepDive,
+  PatientAiPerformanceRow,
+} from "@/lib/aiAnalytics";
+import { auditLogsToCsv } from "@/lib/adminCsv";
 import { AccountsPanel } from "./AccountsPanel";
+import {
+  AiPerformancePanel,
+  type AiAuditScopeMode,
+  type DateWindowPreset,
+} from "./AiPerformancePanel";
 import { getAdminCopy } from "./adminTranslations";
 import {
   AuditLogPanel,
@@ -23,13 +34,22 @@ import {
 import { PipelineQueuePanel } from "./PipelineQueuePanel";
 import { TelemetryPanel } from "./TelemetryPanel";
 
-export type AdminSectionTab = "all" | "telemetry" | "accounts" | "pipeline" | "audit";
+export type AdminSectionTab =
+  | "all"
+  | "ai_performance"
+  | "telemetry"
+  | "accounts"
+  | "pipeline"
+  | "audit";
 
 export interface AdminInitialSnapshot {
   telemetry?: AdminTelemetryDTO | null;
   accounts?: AdminAccountsResult | null;
   pipeline?: AdminPipelineQueueResult | null;
   audit?: AdminAuditResult | null;
+  aiPerformance?: AdminAiPerformanceResult | null;
+  aiAudit?: AdminAuditResult | null;
+  initialTab?: AdminSectionTab;
 }
 
 export function AdminDashboardClient({
@@ -40,9 +60,43 @@ export function AdminDashboardClient({
   const { currentUser, language, showToast } = useLupiva();
   const copy = getAdminCopy(language);
 
-  const [activeTab, setActiveTab] = useState<AdminSectionTab>("all");
+  const [activeTab, setActiveTab] = useState<AdminSectionTab>(
+    initialSnapshot?.initialTab ?? "all"
+  );
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
+
+  // AI Performance state
+  const [aiPerformance, setAiPerformance] = useState<AdminAiPerformanceResult | null>(
+    initialSnapshot?.aiPerformance ?? null
+  );
+  const [aiPerformanceLoading, setAiPerformanceLoading] = useState(
+    !initialSnapshot?.aiPerformance
+  );
+  const [aiPerformanceSyncing, setAiPerformanceSyncing] = useState(false);
+  const [aiPerformanceError, setAiPerformanceError] = useState<string | null>(null);
+  const [aiDatePreset, setAiDatePreset] = useState<DateWindowPreset>("all");
+  const [aiDateFrom, setAiDateFrom] = useState("");
+  const [aiDateTo, setAiDateTo] = useState("");
+  const [aiEngine, setAiEngine] = useState("all");
+  const [aiModel, setAiModel] = useState("all");
+  const [aiStudyId, setAiStudyId] = useState("");
+  const [aiAnomaliesOnly, setAiAnomaliesOnly] = useState(false);
+  const [aiPage, setAiPage] = useState(1);
+  const [selectedAiPatientId, setSelectedAiPatientId] = useState<string | null>(null);
+  const [selectedAiStudyId, setSelectedAiStudyId] = useState<string | null>(null);
+  const [patientDrawerOpen, setPatientDrawerOpen] = useState(false);
+  const [patientDetail, setPatientDetail] = useState<PatientAiPerformanceDeepDive | null>(null);
+  const [patientDetailLoading, setPatientDetailLoading] = useState(false);
+  const [aiAuditData, setAiAuditData] = useState<AdminAuditResult | null>(
+    initialSnapshot?.aiAudit ?? initialSnapshot?.audit ?? null
+  );
+  const [aiAuditLoading, setAiAuditLoading] = useState(
+    !(initialSnapshot?.aiAudit ?? initialSnapshot?.audit)
+  );
+  const [aiAuditScope, setAiAuditScope] = useState<AiAuditScopeMode>("all");
+  const [aiAuditCategory, setAiAuditCategory] = useState<AuditCategoryFilter>("all");
+  const [aiAuditPage, setAiAuditPage] = useState(1);
 
   // Telemetry state
   const [telemetry, setTelemetry] = useState<AdminTelemetryDTO | null>(
@@ -229,6 +283,210 @@ export function AdminDashboardClient({
     loadAudit,
   ]);
 
+  const loadAiPerformance = useCallback(
+    async (withSync = false) => {
+      if (withSync) setAiPerformanceSyncing(true);
+      else setAiPerformanceLoading(true);
+      setAiPerformanceError(null);
+      try {
+        const params = new URLSearchParams({
+          dateFrom: aiDateFrom,
+          dateTo: aiDateTo,
+          engine: aiEngine,
+          model: aiModel,
+          studyId: aiStudyId,
+          anomaliesOnly: aiAnomaliesOnly ? "true" : "false",
+          page: String(aiPage),
+          pageSize: "15",
+        });
+        if (withSync) params.set("sync", "1");
+        const res = await fetch(`/api/admin/ai-performance?${params}`, {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+        setAiPerformance(data as AdminAiPerformanceResult);
+      } catch (err) {
+        const msg = (err as Error).message;
+        setAiPerformanceError(msg);
+        if (withSync) showToast(copy.aiPerformance.title, msg, "amber");
+      } finally {
+        setAiPerformanceLoading(false);
+        setAiPerformanceSyncing(false);
+      }
+    },
+    [
+      aiAnomaliesOnly,
+      aiDateFrom,
+      aiDateTo,
+      aiEngine,
+      aiModel,
+      aiPage,
+      aiStudyId,
+      copy.aiPerformance.title,
+      showToast,
+    ]
+  );
+
+  const loadAiAudit = useCallback(async () => {
+    setAiAuditLoading(true);
+    try {
+      const params = new URLSearchParams({
+        category: aiAuditCategory,
+        page: String(aiAuditPage),
+        pageSize: "15",
+      });
+      if (aiAuditScope === "selected" && selectedAiPatientId) {
+        params.set("patientProfileId", selectedAiPatientId);
+      }
+      const res = await fetch(`/api/admin/audit-logs?${params}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setAiAuditData(data as AdminAuditResult);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    } finally {
+      setAiAuditLoading(false);
+    }
+  }, [aiAuditCategory, aiAuditPage, aiAuditScope, selectedAiPatientId]);
+
+  const handlePresetChange = (preset: DateWindowPreset) => {
+    setAiDatePreset(preset);
+    setAiPage(1);
+    if (preset === "all") {
+      setAiDateFrom("");
+      setAiDateTo("");
+      return;
+    }
+    const days = preset === "7d" ? 7 : preset === "30d" ? 30 : 90;
+    const end = new Date();
+    const start = new Date(end.getTime() - (days - 1) * 86_400_000);
+    setAiDateFrom(start.toISOString().slice(0, 10));
+    setAiDateTo(end.toISOString().slice(0, 10));
+  };
+
+  const handleExportAiCsv = async () => {
+    try {
+      const params = new URLSearchParams({
+        dateFrom: aiDateFrom,
+        dateTo: aiDateTo,
+        engine: aiEngine,
+        model: aiModel,
+        studyId: aiStudyId,
+        anomaliesOnly: aiAnomaliesOnly ? "true" : "false",
+        format: "csv",
+      });
+      const res = await fetch(`/api/admin/ai-performance?${params}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const csv = await res.text();
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `lupiva-ai-performance-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    }
+  };
+
+  const handleExportAiAuditCsv = () => {
+    if (!aiAuditData || aiAuditData.items.length === 0) return;
+    const csv = auditLogsToCsv(aiAuditData.items);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `lupiva-ai-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleInspectAiPatient = async (row: PatientAiPerformanceRow) => {
+    if (!row.patientProfileId) return;
+    setSelectedAiPatientId(row.patientProfileId);
+    setSelectedAiStudyId(row.studyId);
+    setPatientDrawerOpen(true);
+    setPatientDetail(null);
+    setPatientDetailLoading(true);
+    try {
+      const res = await fetch(
+        `/api/admin/ai-performance/patients/${encodeURIComponent(row.patientProfileId)}`,
+        { credentials: "same-origin", cache: "no-store" }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setPatientDetail(data as PatientAiPerformanceDeepDive);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    } finally {
+      setPatientDetailLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      initialSnapshot?.aiPerformance &&
+      !aiDateFrom &&
+      !aiDateTo &&
+      aiEngine === "all" &&
+      aiModel === "all" &&
+      !aiStudyId &&
+      !aiAnomaliesOnly &&
+      aiPage === 1
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadAiPerformance(false);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [
+    aiAnomaliesOnly,
+    aiDateFrom,
+    aiDateTo,
+    aiEngine,
+    aiModel,
+    aiPage,
+    aiStudyId,
+    initialSnapshot?.aiPerformance,
+    loadAiPerformance,
+  ]);
+
+  useEffect(() => {
+    if (
+      (initialSnapshot?.aiAudit ?? initialSnapshot?.audit) &&
+      aiAuditScope === "all" &&
+      aiAuditCategory === "all" &&
+      aiAuditPage === 1
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadAiAudit();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [
+    aiAuditCategory,
+    aiAuditPage,
+    aiAuditScope,
+    initialSnapshot?.aiAudit,
+    initialSnapshot?.audit,
+    loadAiAudit,
+  ]);
+
   const handleRefreshAll = async () => {
     setErrorBanner(null);
     setRefreshingAll(true);
@@ -239,6 +497,8 @@ export function AdminDashboardClient({
         loadAccounts(),
         loadPipeline(),
         loadAudit(),
+        loadAiPerformance(false),
+        loadAiAudit(),
       ]);
     } finally {
       setRefreshingAll(false);
@@ -487,6 +747,7 @@ export function AdminDashboardClient({
           {(
             [
               ["all", copy.tabs.all],
+              ["ai_performance", copy.tabs.ai_performance],
               ["accounts", copy.tabs.accounts],
               ["telemetry", copy.tabs.telemetry],
               ["pipeline", copy.tabs.pipeline],
@@ -514,6 +775,84 @@ export function AdminDashboardClient({
         </nav>
 
         {/* Panels */}
+        {(activeTab === "all" || activeTab === "ai_performance") && (
+          <AiPerformancePanel
+            data={aiPerformance}
+            copy={copy}
+            loading={aiPerformanceLoading}
+            syncing={aiPerformanceSyncing}
+            error={aiPerformanceError}
+            datePreset={aiDatePreset}
+            dateFrom={aiDateFrom}
+            dateTo={aiDateTo}
+            engineFilter={aiEngine}
+            modelFilter={aiModel}
+            studyIdFilter={aiStudyId}
+            anomaliesOnly={aiAnomaliesOnly}
+            onPresetChange={handlePresetChange}
+            onDateFromChange={(val) => {
+              setAiDatePreset("all");
+              setAiDateFrom(val);
+              setAiPage(1);
+            }}
+            onDateToChange={(val) => {
+              setAiDatePreset("all");
+              setAiDateTo(val);
+              setAiPage(1);
+            }}
+            onEngineChange={(val) => {
+              setAiEngine(val);
+              setAiPage(1);
+            }}
+            onModelChange={(val) => {
+              setAiModel(val);
+              setAiPage(1);
+            }}
+            onStudyIdChange={(val) => {
+              setAiStudyId(val);
+              setAiPage(1);
+            }}
+            onAnomaliesOnlyChange={(checked) => {
+              setAiAnomaliesOnly(checked);
+              setAiPage(1);
+            }}
+            onResetFilters={() => {
+              setAiDatePreset("all");
+              setAiDateFrom("");
+              setAiDateTo("");
+              setAiEngine("all");
+              setAiModel("all");
+              setAiStudyId("");
+              setAiAnomaliesOnly(false);
+              setAiPage(1);
+            }}
+            onSync={() => void loadAiPerformance(true)}
+            onExportCsv={() => void handleExportAiCsv()}
+            onPageChange={setAiPage}
+            selectedPatientId={selectedAiPatientId}
+            selectedStudyId={selectedAiStudyId}
+            drawerOpen={patientDrawerOpen}
+            patientDetail={patientDetail}
+            patientDetailLoading={patientDetailLoading}
+            onInspectPatient={(row) => void handleInspectAiPatient(row)}
+            onClosePatientDetail={() => setPatientDrawerOpen(false)}
+            auditData={aiAuditData}
+            auditLoading={aiAuditLoading}
+            auditScope={aiAuditScope}
+            auditCategory={aiAuditCategory}
+            onAuditScopeChange={(scope) => {
+              setAiAuditScope(scope);
+              setAiAuditPage(1);
+            }}
+            onAuditCategoryChange={(cat) => {
+              setAiAuditCategory(cat);
+              setAiAuditPage(1);
+            }}
+            onAuditPageChange={setAiAuditPage}
+            onExportAuditCsv={handleExportAiAuditCsv}
+          />
+        )}
+
         {(activeTab === "all" || activeTab === "telemetry") && (
           <TelemetryPanel
             telemetry={telemetry}

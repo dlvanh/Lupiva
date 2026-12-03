@@ -119,6 +119,8 @@ export async function POST(request: Request) {
       action: "submission.created",
       targetType: "crf_submission",
       targetId: created.dbSubmissionId,
+      patientProfileId: created.patientProfileId ?? null,
+      studyId: created.record.studyId ?? null,
       ipAddress: extractClientIp(request.headers),
       userAgent: extractUserAgent(request.headers),
       metadata: {

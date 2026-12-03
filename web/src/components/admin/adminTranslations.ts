@@ -11,6 +11,7 @@ export interface AdminCopy {
   lastUpdated: string;
   tabs: {
     all: string;
+    ai_performance: string;
     accounts: string;
     telemetry: string;
     pipeline: string;
@@ -157,6 +158,7 @@ export interface AdminCopy {
     categoryAuth: string;
     categorySubmission: string;
     categoryAdmin: string;
+    categoryAiPerformance: string;
     roleAll: string;
     roleSystem: string;
     dateFrom: string;
@@ -173,6 +175,115 @@ export interface AdminCopy {
     userAgentLabel: string;
     metadataLabel: string;
     empty: string;
+  };
+  aiPerformance: {
+    title: string;
+    subtitle: string;
+    pseudonymousBadge: string;
+    syncBtn: string;
+    syncingBtn: string;
+    exportCsvBtn: string;
+    syncOnlineNote: (count: number) => string;
+    syncOfflineNote: string;
+    preset7d: string;
+    preset30d: string;
+    preset90d: string;
+    presetAll: string;
+    engineAll: string;
+    modelAll: string;
+    studyIdPlaceholder: string;
+    anomaliesOnly: string;
+    clearFilters: string;
+    loading: string;
+    errorFallback: string;
+    empty: string;
+    kpiAccuracy: string;
+    kpiWilsonCi: string;
+    kpiUpperBound: string;
+    kpiStpRate: string;
+    kpiOcrAgreement: string;
+    kpiMedianEdits: string;
+    kpiIqrP90: string;
+    kpiLatency: string;
+    kpiOutliers: string;
+    kpiDeidSummary: string;
+    stageHeading: string;
+    stageSubheading: string;
+    stageOcr: string;
+    stageDeid: string;
+    stageAiExtraction: string;
+    stageTotal: string;
+    thStage: string;
+    thCount: string;
+    thP50: string;
+    thP90: string;
+    thP95: string;
+    thP99: string;
+    thMean: string;
+    thStddev: string;
+    thIqr: string;
+    stackedShareTitle: string;
+    whiskerTitle: string;
+    whiskerLegend: string;
+    trendsTitle: string;
+    trendsDaily: string;
+    trendsWeekly: string;
+    trendsAccuracyLabel: string;
+    trendsEditRateLabel: string;
+    trendsEmpty: string;
+    histogramTitle: string;
+    histogramSubtitle: string;
+    hotspotsTitle: string;
+    hotspotsSubtitle: string;
+    hotspotsEmpty: string;
+    hotspotCorrected: string;
+    hotspotManualCrf: string;
+    hotspotManualEntry: string;
+    hotspotOverridden: string;
+    modelTableTitle: string;
+    thEngineModel: string;
+    thRuns: string;
+    thAccuracyCi: string;
+    thAvgEdits: string;
+    thOcrAgree: string;
+    patientsTableTitle: string;
+    patientsTableSubtitle: string;
+    tukeyNote: string;
+    thStudyId: string;
+    thEngine: string;
+    thStatus: string;
+    thStageTimes: string;
+    thEdits: string;
+    thAccuracy: string;
+    thAnomalies: string;
+    thActions: string;
+    inspectPatient: string;
+    anomalyLabels: {
+      latency_tukey_outlier: string;
+      latency_sla_exceeded: string;
+      edit_tukey_outlier: string;
+      low_accuracy: string;
+      pipeline_failed: string;
+      deid_blocked: string;
+    };
+    drawerTitle: string;
+    drawerSubtitle: string;
+    drawerClose: string;
+    drawerLoading: string;
+    drawerScopeAudit: string;
+    drawerRunsHeading: string;
+    drawerEditsHeading: string;
+    drawerAuditHeading: string;
+    drawerNoEdits: string;
+    drawerNoAudit: string;
+    auditSectionTitle: string;
+    auditSectionSubtitle: string;
+    auditScopeAll: string;
+    auditScopeSelected: string;
+    auditSelectedStudyLabel: string;
+    auditSelectHint: string;
+    auditExportCsv: string;
+    auditEmpty: string;
   };
   roles: Record<UserRole, string>;
   pipelineStatuses: Record<PipelineStatus, string>;
@@ -193,6 +304,7 @@ const EN_COPY: AdminCopy = {
   lastUpdated: "Last synced",
   tabs: {
     all: "All Sections",
+    ai_performance: "AI Performance & Analytics",
     accounts: "Accounts",
     telemetry: "System Health & Telemetry",
     pipeline: "OCR Pipeline Queue",
@@ -339,6 +451,7 @@ const EN_COPY: AdminCopy = {
     categoryAuth: "Authentication",
     categorySubmission: "Submissions",
     categoryAdmin: "Admin Actions",
+    categoryAiPerformance: "AI Performance",
     roleAll: "All actor roles",
     roleSystem: "System / Anonymous",
     dateFrom: "From date",
@@ -355,6 +468,116 @@ const EN_COPY: AdminCopy = {
     userAgentLabel: "User-Agent",
     metadataLabel: "Sanitized Metadata JSON",
     empty: "No audit log entries match the current filters.",
+  },
+  aiPerformance: {
+    title: "AI Performance & Statistical Analysis",
+    subtitle:
+      "Track OCR, de-ID, and AI extraction latency percentiles, exact-match accuracy with 95% CIs, edit distributions, field hotspots, and patient-scoped audit trails.",
+    pseudonymousBadge: "Pseudonymous (Zero PII)",
+    syncBtn: "Sync Python Metrics",
+    syncingBtn: "Syncing...",
+    exportCsvBtn: "Export CSV",
+    syncOnlineNote: (count: number) => `Synced ${count} intake run(s) from Python backend`,
+    syncOfflineNote: "Python backend offline — showing stored PostgreSQL analytics",
+    preset7d: "7D",
+    preset30d: "30D",
+    preset90d: "90D",
+    presetAll: "All",
+    engineAll: "All engines",
+    modelAll: "All models",
+    studyIdPlaceholder: "Filter by Study ID (e.g. SLER-001)...",
+    anomaliesOnly: "Anomalies only",
+    clearFilters: "Reset filters",
+    loading: "Loading AI performance analytics...",
+    errorFallback: "Unable to load AI performance analytics.",
+    empty: "No AI pipeline runs match the selected filters.",
+    kpiAccuracy: "AI Exact-Match Accuracy",
+    kpiWilsonCi: "Wilson 95% CI",
+    kpiUpperBound: "95% Upper Error Bound",
+    kpiStpRate: "0-Edit STP Rate",
+    kpiOcrAgreement: "OCR–LLM Agreement",
+    kpiMedianEdits: "Median Edits / Patient",
+    kpiIqrP90: "IQR / P90",
+    kpiLatency: "End-to-End Latency (P50)",
+    kpiOutliers: "Flagged Outliers",
+    kpiDeidSummary: "de-ID Blocked / Held",
+    stageHeading: "Pipeline Stage Latency Breakdown",
+    stageSubheading: "OCR, de-identification, AI extraction, and total end-to-end duration distributions (ms / s).",
+    stageOcr: "Local OCR & Dates",
+    stageDeid: "De-Identification",
+    stageAiExtraction: "AI Extraction",
+    stageTotal: "Total End-to-End",
+    thStage: "Pipeline Stage",
+    thCount: "N",
+    thP50: "p50",
+    thP90: "p90",
+    thP95: "p95",
+    thP99: "p99",
+    thMean: "Mean",
+    thStddev: "Stddev",
+    thIqr: "IQR",
+    stackedShareTitle: "Mean Stage Time Composition",
+    whiskerTitle: "Stage Latency Spread (Min / Q1–Q3 / p50 / p95)",
+    whiskerLegend: "Box: Q1–Q3 · Line: p50 · Cap: p95",
+    trendsTitle: "Accuracy & Edit-Rate Trends",
+    trendsDaily: "Daily",
+    trendsWeekly: "Weekly",
+    trendsAccuracyLabel: "Accuracy %",
+    trendsEditRateLabel: "Edit Rate %",
+    trendsEmpty: "Not enough time-bucketed runs to chart trends.",
+    histogramTitle: "Edits per Patient Distribution",
+    histogramSubtitle: "Distribution of total specialist edits per run across discrete buckets.",
+    hotspotsTitle: "Field-Level Edit Hotspots",
+    hotspotsSubtitle: "Most frequently edited or overridden CRF fields (codes only, zero clinical values).",
+    hotspotsEmpty: "No field-level edits recorded for the current filter window.",
+    hotspotCorrected: "Corrected",
+    hotspotManualCrf: "Manual choice",
+    hotspotManualEntry: "Manual entry",
+    hotspotOverridden: "Overridden",
+    modelTableTitle: "Engine & Model Comparison",
+    thEngineModel: "Engine / Model",
+    thRuns: "Runs",
+    thAccuracyCi: "Accuracy (95% CI)",
+    thAvgEdits: "Avg Edits",
+    thOcrAgree: "OCR Agree",
+    patientsTableTitle: "Per-Patient AI Performance & Outliers",
+    patientsTableSubtitle: "Pseudonymous Study ID cohorts with per-stage timing, edit counts, and Tukey/SLA outlier flags.",
+    tukeyNote: "Tukey IQR fence (Q3 + 1.5×IQR)",
+    thStudyId: "Study ID",
+    thEngine: "Engine / Model",
+    thStatus: "Status",
+    thStageTimes: "OCR / de-ID / AI / Total",
+    thEdits: "Edits (Corr / Man)",
+    thAccuracy: "Accuracy",
+    thAnomalies: "Flags",
+    thActions: "Drill-Down",
+    inspectPatient: "Inspect",
+    anomalyLabels: {
+      latency_tukey_outlier: "Latency Tukey Outlier",
+      latency_sla_exceeded: "SLA > 180s",
+      edit_tukey_outlier: "Edit Tukey Outlier",
+      low_accuracy: "Low Accuracy (<70%)",
+      pipeline_failed: "Pipeline Failed",
+      deid_blocked: "de-ID Blocked",
+    },
+    drawerTitle: "Patient AI Performance Deep Dive",
+    drawerSubtitle: "De-identified run history, stage durations, field edit codes, and patient-scoped audit trail.",
+    drawerClose: "Close",
+    drawerLoading: "Loading patient analytics...",
+    drawerScopeAudit: "Filter Audit Explorer to Patient",
+    drawerRunsHeading: "Pipeline Runs",
+    drawerEditsHeading: "Field-Level Edit Events",
+    drawerAuditHeading: "Patient Audit Trail",
+    drawerNoEdits: "No field edits recorded for this patient.",
+    drawerNoAudit: "No audit events recorded for this patient.",
+    auditSectionTitle: "AI & Patient Audit Log Explorer",
+    auditSectionSubtitle: "Switch between all patients and the selected Study ID without exposing plaintext PII.",
+    auditScopeAll: "All Patients",
+    auditScopeSelected: "Selected Patient",
+    auditSelectedStudyLabel: "Scoped to Study ID",
+    auditSelectHint: "Select a patient row above to scope audit events to one patient.",
+    auditExportCsv: "Export Audit CSV",
+    auditEmpty: "No audit events match the active patient scope and category.",
   },
   roles: {
     patient: "Patient",
@@ -387,6 +610,7 @@ const VI_COPY: AdminCopy = {
   lastUpdated: "Cập nhật lúc",
   tabs: {
     all: "Tất cả phân hệ",
+    ai_performance: "Hiệu năng AI & Thống kê",
     accounts: "Tài khoản",
     telemetry: "Sức khỏe & Telemetry",
     pipeline: "Hàng đợi OCR",
@@ -533,6 +757,7 @@ const VI_COPY: AdminCopy = {
     categoryAuth: "Xác thực",
     categorySubmission: "Hồ sơ",
     categoryAdmin: "Quản trị",
+    categoryAiPerformance: "Hiệu năng AI",
     roleAll: "Mọi vai trò",
     roleSystem: "Hệ thống / Ẩn danh",
     dateFrom: "Từ ngày",
@@ -549,6 +774,116 @@ const VI_COPY: AdminCopy = {
     userAgentLabel: "User-Agent",
     metadataLabel: "Metadata JSON (Không chứa PII)",
     empty: "Không tìm thấy bản ghi nhật ký phù hợp.",
+  },
+  aiPerformance: {
+    title: "Phân tích Hiệu năng AI & Thống kê",
+    subtitle:
+      "Theo dõi phân vị thời gian OCR, ẩn danh (de-ID) và trích xuất AI, độ chính xác kèm khoảng tin cậy 95%, phân bố chỉnh sửa, điểm nóng trường dữ liệu và nhật ký từng bệnh nhân.",
+    pseudonymousBadge: "Ẩn danh (Không chứa PII)",
+    syncBtn: "Đồng bộ từ Python",
+    syncingBtn: "Đang đồng bộ...",
+    exportCsvBtn: "Xuất CSV",
+    syncOnlineNote: (count: number) => `Đã đồng bộ ${count} lượt chạy từ backend Python`,
+    syncOfflineNote: "Backend Python ngoại tuyến — hiển thị dữ liệu lưu trong PostgreSQL",
+    preset7d: "7 ngày",
+    preset30d: "30 ngày",
+    preset90d: "90 ngày",
+    presetAll: "Tất cả",
+    engineAll: "Tất cả engine",
+    modelAll: "Tất cả mô hình",
+    studyIdPlaceholder: "Lọc theo Study ID (vd: SLER-001)...",
+    anomaliesOnly: "Chỉ bất thường",
+    clearFilters: "Đặt lại bộ lọc",
+    loading: "Đang tải phân tích hiệu năng AI...",
+    errorFallback: "Không thể tải dữ liệu phân tích hiệu năng AI.",
+    empty: "Chưa có lượt chạy AI nào khớp bộ lọc đã chọn.",
+    kpiAccuracy: "Độ chính xác AI khớp nguyên văn",
+    kpiWilsonCi: "KTC Wilson 95%",
+    kpiUpperBound: "Cận trên lỗi 95%",
+    kpiStpRate: "Tỷ lệ không cần sửa (STP)",
+    kpiOcrAgreement: "Đồng thuận OCR–LLM",
+    kpiMedianEdits: "Trung vị số lần sửa / BN",
+    kpiIqrP90: "IQR / P90",
+    kpiLatency: "Thời gian xử lý (P50)",
+    kpiOutliers: "Bất thường được gắn cờ",
+    kpiDeidSummary: "Chặn / Giữ duyệt de-ID",
+    stageHeading: "Phân tích Độ trễ từng Giai đoạn",
+    stageSubheading: "Phân phối thời gian OCR cục bộ, ẩn danh de-ID, trích xuất AI và tổng thời gian (ms / s).",
+    stageOcr: "OCR & Ngày cục bộ",
+    stageDeid: "Ẩn danh (de-ID)",
+    stageAiExtraction: "Trích xuất AI",
+    stageTotal: "Tổng thời gian",
+    thStage: "Giai đoạn",
+    thCount: "N",
+    thP50: "p50",
+    thP90: "p90",
+    thP95: "p95",
+    thP99: "p99",
+    thMean: "Trung bình",
+    thStddev: "Độ lệch chuẩn",
+    thIqr: "IQR",
+    stackedShareTitle: "Tỷ trọng Thời gian Trung bình các Giai đoạn",
+    whiskerTitle: "Biên độ Độ trễ Giai đoạn (Min / Q1–Q3 / p50 / p95)",
+    whiskerLegend: "Hộp: Q1–Q3 · Vạch: p50 · Mút: p95",
+    trendsTitle: "Xu hướng Độ chính xác & Tỷ lệ chỉnh sửa",
+    trendsDaily: "Theo ngày",
+    trendsWeekly: "Theo tuần",
+    trendsAccuracyLabel: "Độ chính xác %",
+    trendsEditRateLabel: "Tỷ lệ sửa %",
+    trendsEmpty: "Chưa đủ dữ liệu theo thời gian để vẽ xu hướng.",
+    histogramTitle: "Phân bố Số lần chỉnh sửa mỗi Bệnh nhân",
+    histogramSubtitle: "Phân bổ số lần bác sĩ chỉnh sửa trên mỗi lượt chạy theo từng nhóm.",
+    hotspotsTitle: "Điểm nóng Trường dữ liệu hay bị sửa",
+    hotspotsSubtitle: "Các mã trường CRF được chỉnh sửa hoặc ghi đè nhiều nhất (chỉ mã trường, không chứa dữ liệu lâm sàng).",
+    hotspotsEmpty: "Chưa ghi nhận chỉnh sửa trường dữ liệu trong khoảng lọc hiện tại.",
+    hotspotCorrected: "Chỉnh sửa",
+    hotspotManualCrf: "Chọn thủ công",
+    hotspotManualEntry: "Nhập tay",
+    hotspotOverridden: "Ghi đè AI",
+    modelTableTitle: "So sánh Engine & Mô hình",
+    thEngineModel: "Engine / Mô hình",
+    thRuns: "Lượt chạy",
+    thAccuracyCi: "Độ chính xác (KTC 95%)",
+    thAvgEdits: "Sửa TB",
+    thOcrAgree: "Khớp OCR",
+    patientsTableTitle: "Hiệu năng theo Từng Bệnh nhân & Ngoại lệ",
+    patientsTableSubtitle: "Danh sách theo Study ID ẩn danh với thời gian từng bước, số lần sửa và cờ ngoại lệ Tukey/SLA.",
+    tukeyNote: "Ngưỡng ngoại lệ Tukey IQR (Q3 + 1.5×IQR)",
+    thStudyId: "Study ID",
+    thEngine: "Engine / Mô hình",
+    thStatus: "Trạng thái",
+    thStageTimes: "OCR / de-ID / AI / Tổng",
+    thEdits: "Sửa (Chỉnh / Nhập tay)",
+    thAccuracy: "Chính xác",
+    thAnomalies: "Cảnh báo",
+    thActions: "Chi tiết",
+    inspectPatient: "Xem chi tiết",
+    anomalyLabels: {
+      latency_tukey_outlier: "Ngoại lệ độ trễ (Tukey)",
+      latency_sla_exceeded: "Quá SLA > 180s",
+      edit_tukey_outlier: "Ngoại lệ số lần sửa",
+      low_accuracy: "Độ chính xác thấp (<70%)",
+      pipeline_failed: "Lỗi Pipeline",
+      deid_blocked: "Bị chặn de-ID",
+    },
+    drawerTitle: "Chi tiết Hiệu năng AI theo Bệnh nhân",
+    drawerSubtitle: "Lịch sử lượt chạy, thời gian từng bước, mã trường đã sửa và nhật ký hoạt động riêng của bệnh nhân.",
+    drawerClose: "Đóng",
+    drawerLoading: "Đang tải chi tiết bệnh nhân...",
+    drawerScopeAudit: "Lọc Nhật ký theo Bệnh nhân này",
+    drawerRunsHeading: "Các lượt chạy Pipeline",
+    drawerEditsHeading: "Lịch sử Chỉnh sửa Trường",
+    drawerAuditHeading: "Nhật ký của Bệnh nhân",
+    drawerNoEdits: "Chưa có chỉnh sửa trường nào cho bệnh nhân này.",
+    drawerNoAudit: "Chưa có bản ghi nhật ký cho bệnh nhân này.",
+    auditSectionTitle: "Tra cứu Nhật ký Hoạt động AI & Bệnh nhân",
+    auditSectionSubtitle: "Chuyển đổi linh hoạt giữa Tất cả bệnh nhân và Bệnh nhân đang chọn (Study ID) mà không lộ PII.",
+    auditScopeAll: "Tất cả bệnh nhân",
+    auditScopeSelected: "Bệnh nhân đang chọn",
+    auditSelectedStudyLabel: "Đang lọc theo Study ID",
+    auditSelectHint: "Chọn một bệnh nhân ở bảng trên để xem nhật ký riêng của bệnh nhân đó.",
+    auditExportCsv: "Xuất CSV Nhật ký",
+    auditEmpty: "Không có bản ghi nhật ký nào khớp phạm vi và nhóm lọc.",
   },
   roles: {
     patient: "Bệnh nhân",

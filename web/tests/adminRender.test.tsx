@@ -244,6 +244,8 @@ describe("Admin UI SSR rendering & localization", () => {
     expect(headerHtml).not.toContain(">System Admin<");
     expect(html).toContain("font-sans");
     expect(html).not.toContain("font-mono");
+    expect(html).toContain('id="admin-tab-ai_performance"');
+    expect(html).toContain("AI Performance &amp; Analytics");
     expect(html).toContain("System Health &amp; Telemetry Overview");
     expect(html).toContain("Account Management");
     expect(html).toContain("OCR Pipeline Queue");
@@ -273,6 +275,8 @@ describe("Admin UI SSR rendering & localization", () => {
     const headerHtml = html.split("</header>")[0];
     expect(headerHtml).toContain("Bảng điều khiển Quản trị &amp; An toàn Hệ thống");
     expect(headerHtml).not.toContain("Quản trị viên");
+    expect(html).toContain('id="admin-tab-ai_performance"');
+    expect(html).toContain("Hiệu năng AI &amp; Thống kê");
     expect(html).toContain("Tổng quan Sức khỏe Hệ thống &amp; Telemetry");
     expect(html).toContain("Quản lý Tài khoản");
     expect(html).toContain("Hàng đợi Xử lý OCR Pipeline");

@@ -543,6 +543,21 @@ def build_candidate(documents, results, dictionary, run, *, local_dates=None, lo
                         observation_ids=byfield[fid], reason=None) for fid,f in definitions.items()})
 
 
+def _document_agreement_counts(res):
+    if not res:
+        return dict(match=0, mismatch=0, unchecked=0, disagreements=0)
+    agreements = res.get('ocr_number_agreement')
+    if agreements is None:
+        rows = (res.get('extraction') or {}).get('rows') or []
+        agreements = ['unchecked'] * len(rows)
+    return dict(
+        match=sum(a == 'match' for a in agreements),
+        mismatch=sum(a == 'mismatch' for a in agreements),
+        unchecked=sum(a == 'unchecked' for a in agreements),
+        disagreements=len(res.get('ocr_number_disagreements') or []),
+    )
+
+
 def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemini', result_rules_db=None,
         fast_pft=False, fast_labs=False, deadline=None):
     workspace=Path(workspace).resolve(); output=Path(output).resolve()
@@ -569,10 +584,23 @@ def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemi
             profiles.append((pft_crop_evidence, extract_pft_image))
         if fast_labs or config.get('fast_labs'):
             profiles.append((lab_crop_evidence, extract_lab_image))
-    state=dict(status='running', stages={})
-    def stage(name, status):
-        state['stages'][name]=dict(status=status)
-        write(output/'workflow.json',state)
+    run_started_mono = time.monotonic()
+    state = dict(status='running', started_at_utc=datetime.now(timezone.utc).isoformat(), stages={})
+    stage_starts = {}
+
+    def stage(name, status, *, duration_ms=None):
+        stamp = datetime.now(timezone.utc).isoformat()
+        if status == 'running':
+            stage_starts[name] = time.monotonic()
+            state['stages'][name] = dict(status='running', started_at_utc=stamp)
+        else:
+            entry = dict(state['stages'].get(name, {}))
+            elapsed = (round(max(0.0, (time.monotonic() - stage_starts[name]) * 1000), 2)
+                       if name in stage_starts else None)
+            entry.update(status=status, completed_at_utc=stamp,
+                         duration_ms=duration_ms if duration_ms is not None else elapsed)
+            state['stages'][name] = entry
+        write(output/'workflow.json', state)
     try:
         stage('gemini_privacy', 'running'); prepared=[]; sources=[]
         # Validate and render the entire batch before any outbound request.
@@ -595,6 +623,9 @@ def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemi
         local_dates, local_metadata, date_status, local_scans = {}, {}, {}, {}
         blocked = {};no_content = []
         results=[None]*len(documents);failed_documents={};timed_out=[];unreachable={}
+        local_dates_seconds = 0.0
+        outgoing_check_seconds = 0.0
+        extract_started_mono = None
 
         def extract_first(index, doc, body):
             failures = {}
@@ -626,17 +657,22 @@ def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemi
                         continue
                     if doc['privacy'].get('direct_llm'):
                         date_status[did] = 'direct_llm'
+                        if extract_started_mono is None:
+                            extract_started_mono = time.monotonic()
                         futures[executor.submit(extract_first, index, doc, prepared[index])] = index
                         continue
+                    t_local = time.monotonic()
                     status, scan = scan_source_dates(workspace, source, doc, output/'local-ocr'/f'image-{index+1:03}')
                     date_status[did] = status
                     if scan:
                         local_scans[did] = scan
                         local_dates[did] = local_date_evidence(doc, source, scan, output, index)
                         local_metadata[did] = local_metadata_evidence(doc, source, scan, output, index)
+                    local_dates_seconds += time.monotonic() - t_local
                     if doc['privacy'].get('automatic'):
                         # Final local gate: the exact outgoing bytes are re-read; readable staff
                         # text blocks the image, and a page without result cells stays local.
+                        t_gate = time.monotonic()
                         seen = []
                         method, hits = check_outgoing(prepared[index], doc['privacy'], local_scans.get(did),
                                                       workspace/'models/privacy', seen=seen)
@@ -650,19 +686,24 @@ def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemi
                         elif hits:
                             blocked[did] = method
                             prepared[index] = None
+                            outgoing_check_seconds += time.monotonic() - t_gate
                             continue
                         if not enough:
                             no_content.append(did)
                             prepared[index] = None
+                            outgoing_check_seconds += time.monotonic() - t_gate
                             continue
+                        outgoing_check_seconds += time.monotonic() - t_gate
+                    if extract_started_mono is None:
+                        extract_started_mono = time.monotonic()
                     futures[executor.submit(extract_first, index, doc, prepared[index])] = index
-                stage('local_source_dates', 'completed')
+                stage('local_source_dates', 'completed', duration_ms=round(local_dates_seconds * 1000, 2))
+                stage('outgoing_privacy_check', 'completed', duration_ms=round(outgoing_check_seconds * 1000, 2))
                 if no_content and all(body is None for body in prepared) and not blocked:
                     raise ValueError('No automatic image shows result content to read; originals are retained')
                 if blocked and all(body is None for body in prepared):
                     raise ValueError('Outgoing privacy check found staff or identifying text in every automatic image; '
                                      'review the crop and masks manually')
-                stage('outgoing_privacy_check', 'completed')
                 for future in as_completed(futures):
                     outcomes[futures[future]] = future.result()
             except BaseException:
@@ -695,13 +736,45 @@ def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemi
         document_order = {doc['document_id']: index for index, doc in enumerate(documents)}
         timed_out.sort(key=document_order.__getitem__)
         failed_documents = dict(sorted(failed_documents.items(), key=lambda item: document_order[item[0]]))
+        extract_base = extract_started_mono if extract_started_mono is not None else stage_starts.get('gemini_extract', time.monotonic())
+        extract_duration_ms = round(max(0.0, (time.monotonic() - extract_base) * 1000), 2)
+        stage('gemini_extract', 'completed', duration_ms=extract_duration_ms)
+        document_metrics = []
+        for index, doc in enumerate(documents):
+            did = doc['document_id']
+            res = results[index]
+            document_metrics.append(dict(
+                document_id=did,
+                deid_blocked=did in blocked,
+                no_content=did in no_content,
+                sent=prepared[index] is not None and did not in blocked and did not in no_content,
+                failed=did in failed_documents,
+                timed_out=did in timed_out,
+                elapsed_ms=round(res['elapsed_seconds'] * 1000, 2) if res and 'elapsed_seconds' in res else None,
+                ocr_agreement=_document_agreement_counts(res),
+            ))
+        ocr_agreement_totals = dict(
+            match=sum(d['ocr_agreement']['match'] for d in document_metrics),
+            mismatch=sum(d['ocr_agreement']['mismatch'] for d in document_metrics),
+            unchecked=sum(d['ocr_agreement']['unchecked'] for d in document_metrics),
+            disagreements=sum(d['ocr_agreement']['disagreements'] for d in document_metrics),
+        )
         # Per-run API health for the operator banner: counts and timings only.
-        write(output/'api-health.json', dict(
+        api_health = dict(
+            engine=engine,
+            model=config['model'] if config else 'synthetic',
+            document_count=len(documents),
             sent=sum(body is not None for body in prepared), failed=len(failed_documents),
             not_sent_time_limit=len(timed_out), recovered_after_api_error=sum(1 for i in unreachable if results[i]),
             retried=sum(1 for r in results if r and r.get('api_retry')),
-            seconds=[r['elapsed_seconds'] for r in results if r]))
-        stage('gemini_extract', 'completed');stage('gemini_bundle','running')
+            deid_blocked=len(blocked), no_content=len(no_content),
+            ocr_agreement=ocr_agreement_totals,
+            documents=document_metrics,
+            seconds=[r['elapsed_seconds'] for r in results if r],
+            stage_durations_ms={k: v.get('duration_ms') for k, v in state['stages'].items()},
+        )
+        write(output/'api-health.json', api_health)
+        stage('gemini_bundle','running')
         candidate=build_candidate(documents,results,dictionary,output,local_dates=local_dates,
                                   local_metadata=local_metadata,engine=engine)
         if not any(results):
@@ -717,9 +790,19 @@ def run(manifest, output, workspace, *, extractor=None, model=None, engine='gemi
                                             detail='After masking, the page shows no result cells; it was not sent. '
                                                    'Check the page if it should hold results.'))
         return _finish(output, workspace, dictionary, documents, results, candidate, failed_documents,
-                       blocked, config, engine, date_status, state, stage)
+                       blocked, config, engine, date_status, state, stage,
+                       run_started_mono=run_started_mono, api_health=api_health)
     except Exception:
-        state['status']='failed';write(output/'workflow.json',state)
+        stamp = datetime.now(timezone.utc).isoformat()
+        for name, entry in list(state['stages'].items()):
+            if entry.get('status') == 'running':
+                elapsed = (round(max(0.0, (time.monotonic() - stage_starts[name]) * 1000), 2)
+                           if name in stage_starts else None)
+                entry.update(status='failed', completed_at_utc=stamp, duration_ms=elapsed)
+        state['status'] = 'failed'
+        state['completed_at_utc'] = stamp
+        state['total_duration_ms'] = round(max(0.0, (time.monotonic() - run_started_mono) * 1000), 2)
+        write(output/'workflow.json', state)
         raise
 
 
@@ -820,7 +903,7 @@ def _extract_one(index, doc, body, output, workspace, dictionary, config, extrac
 
 
 def _finish(output, workspace, dictionary, documents, results, candidate, failed_documents,
-            blocked, config, engine, date_status, state, stage):
+            blocked, config, engine, date_status, state, stage, *, run_started_mono=None, api_health=None):
     for did, detail in failed_documents.items():
         candidate['issues'].append(dict(document_id=did, table_id=None, reason='api_extraction_failed',
                                         detail=detail[:500]))
@@ -841,6 +924,18 @@ def _finish(output, workspace, dictionary, documents, results, candidate, failed
         provenance['result_literal_rule_versions']=sorted(set(config['result_rules'].values()))
     write(output/'provenance.json',provenance)
     bundle=output/'bundle';build_bundle(output,bundle,dictionary,workspace)
-    stage('gemini_bundle','completed');state['status']='completed';write(output/'workflow.json',state)
+    stage('gemini_bundle','completed')
+    total_duration_ms = (round(max(0.0, (time.monotonic() - run_started_mono) * 1000), 2)
+                         if run_started_mono is not None else None)
+    state['status'] = 'completed'
+    state['completed_at_utc'] = datetime.now(timezone.utc).isoformat()
+    if total_duration_ms is not None:
+        state['total_duration_ms'] = total_duration_ms
+    write(output/'workflow.json', state)
+    if api_health is not None:
+        api_health['stage_durations_ms'] = {k: v.get('duration_ms') for k, v in state['stages'].items()}
+        if total_duration_ms is not None:
+            api_health['total_duration_ms'] = total_duration_ms
+        write(output/'api-health.json', api_health)
     write(output/'result.json',dict(status='completed', bundle=str(bundle)))
     return bundle

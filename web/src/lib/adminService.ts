@@ -1310,7 +1310,7 @@ export async function performAdminPipelineAction(
 export const adminAuditQuerySchema = z.object({
   q: z.string().trim().max(120).optional().default(""),
   category: z
-    .enum(["all", "auth", "submission", "admin", "security_alerts"])
+    .enum(["all", "auth", "submission", "admin", "security_alerts", "ai_performance"])
     .optional()
     .default("all"),
   action: z.string().trim().max(80).optional().default(""),
@@ -1318,6 +1318,8 @@ export const adminAuditQuerySchema = z.object({
     .enum(["all", "patient", "specialist", "admin", "system"])
     .optional()
     .default("all"),
+  patientProfileId: z.string().trim().max(64).optional().default(""),
+  studyId: z.string().trim().max(64).optional().default(""),
   dateFrom: z.string().trim().max(40).optional().default(""),
   dateTo: z.string().trim().max(40).optional().default(""),
   page: z.coerce.number().int().min(1).max(1000).optional().default(1),
@@ -1334,6 +1336,8 @@ export interface AdminAuditLogDTO {
   action: string;
   targetType: string;
   targetId: string | null;
+  patientProfileId?: string | null;
+  studyId?: string | null;
   ipAddress: string | null;
   userAgent: string | null;
   metadata: Record<string, unknown>;
@@ -1347,6 +1351,7 @@ export interface AdminAuditSummary {
   securityAlerts: number;
   submissionEvents: number;
   adminEvents: number;
+  aiPerformanceEvents?: number;
 }
 
 export interface AdminAuditResult {
@@ -1387,6 +1392,18 @@ export async function queryAdminAuditLogs(
     whereConditions.push(sql`${auditLogs.action} LIKE 'admin.%'`);
   } else if (query.category === "security_alerts") {
     whereConditions.push(inArray(auditLogs.action, SECURITY_ALERT_ACTIONS));
+  } else if (query.category === "ai_performance") {
+    whereConditions.push(sql`${auditLogs.action} LIKE 'ai_performance.%'`);
+  }
+
+  if (query.patientProfileId) {
+    assertValidUuid(query.patientProfileId, "Patient profile");
+    whereConditions.push(eq(auditLogs.patientProfileId, query.patientProfileId));
+  }
+
+  if (query.studyId) {
+    const pattern = `%${query.studyId.toLowerCase()}%`;
+    whereConditions.push(sql`LOWER(COALESCE(${auditLogs.studyId}, '')) LIKE ${pattern}`);
   }
 
   if (query.action) {
@@ -1410,12 +1427,14 @@ export async function queryAdminAuditLogs(
     .select({ action: auditLogs.action })
     .from(auditLogs);
 
+  let aiPerformanceEvents = 0;
   const summary: AdminAuditSummary = {
     total: allSummaryRows.length,
     authEvents: 0,
     securityAlerts: 0,
     submissionEvents: 0,
     adminEvents: 0,
+    aiPerformanceEvents: 0,
   };
   const actionSet = new Set<string>();
   for (const r of allSummaryRows) {
@@ -1423,8 +1442,10 @@ export async function queryAdminAuditLogs(
     if (r.action.startsWith("auth.")) summary.authEvents += 1;
     if (r.action.startsWith("submission.")) summary.submissionEvents += 1;
     if (r.action.startsWith("admin.")) summary.adminEvents += 1;
+    if (r.action.startsWith("ai_performance.")) aiPerformanceEvents += 1;
     if (SECURITY_ALERT_SET.has(r.action)) summary.securityAlerts += 1;
   }
+  summary.aiPerformanceEvents = aiPerformanceEvents;
 
   const rows = await db
     .select({
@@ -1434,6 +1455,8 @@ export async function queryAdminAuditLogs(
       action: auditLogs.action,
       targetType: auditLogs.targetType,
       targetId: auditLogs.targetId,
+      patientProfileId: auditLogs.patientProfileId,
+      studyId: auditLogs.studyId,
       ipAddress: auditLogs.ipAddress,
       userAgent: auditLogs.userAgent,
       metadataJson: auditLogs.metadataJson,
@@ -1463,6 +1486,8 @@ export async function queryAdminAuditLogs(
       action: row.action,
       targetType: row.targetType,
       targetId: row.targetId,
+      patientProfileId: row.patientProfileId,
+      studyId: row.studyId,
       ipAddress: row.ipAddress,
       userAgent: row.userAgent,
       metadata: row.metadataJson ?? {},
@@ -1479,6 +1504,8 @@ export async function queryAdminAuditLogs(
           item.action,
           item.targetType,
           item.targetId ?? "",
+          item.patientProfileId ?? "",
+          item.studyId ?? "",
           item.actorUserId ?? "",
           item.actorName ?? "",
           item.actorRole ?? "",
