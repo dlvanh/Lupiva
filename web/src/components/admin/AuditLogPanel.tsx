@@ -13,7 +13,8 @@ export type AuditCategoryFilter =
   | "auth"
   | "submission"
   | "admin"
-  | "security_alerts";
+  | "security_alerts"
+  | "ai_performance";
 
 export type AuditActorRoleFilter =
   | "all"
@@ -146,6 +147,7 @@ export function AuditLogPanel({
           <option value="auth">{copy.audit.categoryAuth}</option>
           <option value="submission">{copy.audit.categorySubmission}</option>
           <option value="admin">{copy.audit.categoryAdmin}</option>
+          <option value="ai_performance">{copy.audit.categoryAiPerformance}</option>
         </select>
         <select
           id="admin-audit-role-filter"

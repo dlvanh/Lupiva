@@ -251,6 +251,84 @@ class IntakeManager:
         finally:store.close()
         self.application.bundles[package['package_id'],package['revision']]=(path,package)
 
+    def _stage_timings(self,job,bundle):
+        output_dir=bundle.parent
+        workflow=health=provenance=None
+        for name,target in (('workflow.json','workflow'),('api-health.json','health'),('provenance.json','provenance')):
+            path=output_dir/name
+            if not path.is_file():
+                alt=self.path(job['job_id'])/job.get('output','not-started')/name
+                path=alt if alt.is_file() else path
+            if path.is_file():
+                try:
+                    data=read(path)
+                except (OSError,ValueError):
+                    data=None
+                if target=='workflow':workflow=data
+                elif target=='health':health=data
+                else:provenance=data
+        proposal_durations=[]
+        privacy_mgr=getattr(self.application,'privacy',None)
+        if privacy_mgr is not None and isinstance(job.get('privacy'),list):
+            for entry in job['privacy']:
+                pid=entry.get('proposal_id') if isinstance(entry,dict) else None
+                if pid:
+                    try:
+                        pjob=privacy_mgr.get(pid)
+                        if isinstance(pjob.get('duration_ms'),(int,float)):
+                            proposal_durations.append(float(pjob['duration_ms']))
+                    except KeyError:
+                        pass
+        stages=(workflow or {}).get('stages') or {}
+        ocr_ms=deid_ms=ai_ms=bundle_ms=total_ms=None
+        stage_durations={}
+        if any(k in stages for k in ('gemini_privacy','local_source_dates','outgoing_privacy_check','gemini_extract','gemini_bundle')):
+            for k in ('gemini_privacy','local_source_dates','outgoing_privacy_check','gemini_extract','gemini_bundle'):
+                d=stages.get(k,{}).get('duration_ms')
+                if isinstance(d,(int,float)):
+                    stage_durations[k]=round(float(d),2)
+            if proposal_durations:
+                stage_durations['privacy_proposal']=round(sum(proposal_durations),2)
+            ocr_ms=stage_durations.get('local_source_dates')
+            deid_parts=[stage_durations.get('gemini_privacy'),stage_durations.get('outgoing_privacy_check'),stage_durations.get('privacy_proposal')]
+            deid_nums=[v for v in deid_parts if isinstance(v,(int,float))]
+            deid_ms=round(sum(deid_nums),2) if deid_nums else None
+            ai_ms=stage_durations.get('gemini_extract')
+            bundle_ms=stage_durations.get('gemini_bundle')
+            if isinstance((workflow or {}).get('total_duration_ms'),(int,float)):
+                total_ms=round(float(workflow['total_duration_ms']),2)
+        else:
+            if proposal_durations:
+                stage_durations['privacy_proposal']=round(sum(proposal_durations),2)
+                deid_ms=stage_durations['privacy_proposal']
+            local_stage_ms=[s.get('duration_ms') for s in stages.values() if isinstance(s,dict) and isinstance(s.get('duration_ms'),(int,float))]
+            if local_stage_ms:
+                ocr_ms=round(sum(local_stage_ms),2)
+        if total_ms is None:
+            if isinstance(job.get('started_at_epoch'),(int,float)):
+                total_ms=round(max(0.0,(time.time()-job['started_at_epoch'])*1000),2)
+            else:
+                parts=[v for v in (ocr_ms,deid_ms,ai_ms,bundle_ms) if isinstance(v,(int,float))]
+                total_ms=round(sum(parts),2) if parts else 0.0
+        if job.get('engine')=='local' and ocr_ms is None:
+            ocr_ms=total_ms
+        model=(health or {}).get('model') or (provenance or {}).get('api_model_requested')
+        return dict(
+            ocr_duration_ms=round(float(ocr_ms),2) if isinstance(ocr_ms,(int,float)) else None,
+            deid_duration_ms=round(float(deid_ms),2) if isinstance(deid_ms,(int,float)) else None,
+            ai_extraction_duration_ms=round(float(ai_ms),2) if isinstance(ai_ms,(int,float)) else None,
+            total_duration_ms=round(float(total_ms),2),
+            bundle_duration_ms=round(float(bundle_ms),2) if isinstance(bundle_ms,(int,float)) else None,
+            model=model,
+            stage_durations_ms=stage_durations,
+            deid_blocked_count=int((health or {}).get('deid_blocked') or 0),
+            no_content_count=int((health or {}).get('no_content') or 0),
+            sent_count=(health or {}).get('sent'),
+            failed_count=(health or {}).get('failed'),
+            not_sent_time_limit_count=(health or {}).get('not_sent_time_limit'),
+            ocr_agreement=(health or {}).get('ocr_agreement'),
+        )
+
     def publish(self,job_id,bundle):
         folder=self.path(job_id);bundle=Path(bundle).resolve()
         if not bundle.is_relative_to(folder):raise ValueError('OCR output must belong to this submission')
@@ -283,12 +361,21 @@ class IntakeManager:
                         store.assign_document(document['document_id'],case_id=job['case_id'],
                             expected_assignment_id=prior['assignment_id'] if prior else None,actor=who['name'],
                             role=who['declared_role'],reason='User explicitly submitted these images together for one patient; OCR values still await review.')
+                timings=self._stage_timings(job,bundle)
                 job.update(status='completed',error=None,bundle=bundle.relative_to(folder).as_posix(),
                     package_id=package['package_id'],revision=package['revision'],
                     observations=len(package['observations']),metadata=len(package['metadata_candidates']),
-                    specimens=len(package.get('specimen_candidates',[])),issues=len(package.get('source_issues',[])),completed_at_utc=now())
+                    specimens=len(package.get('specimen_candidates',[])),issues=len(package.get('source_issues',[])),
+                    ocr_duration_ms=timings['ocr_duration_ms'],deid_duration_ms=timings['deid_duration_ms'],
+                    ai_extraction_duration_ms=timings['ai_extraction_duration_ms'],total_duration_ms=timings['total_duration_ms'],
+                    stage_timings=timings,completed_at_utc=now())
                 self.save(store,job);store.registry._audit('patient_intake_completed',dict(job_id=job_id,case_id=job['case_id'],
-                    package_id=package['package_id'],revision=package['revision'],all_values_pending=True))
+                    package_id=package['package_id'],revision=package['revision'],all_values_pending=True,
+                    engine=job.get('engine'),model=timings['model'],
+                    ocr_duration_ms=timings['ocr_duration_ms'],deid_duration_ms=timings['deid_duration_ms'],
+                    ai_extraction_duration_ms=timings['ai_extraction_duration_ms'],total_duration_ms=timings['total_duration_ms'],
+                    deid_blocked_count=timings['deid_blocked_count'],no_content_count=timings['no_content_count'],
+                    ocr_agreement=timings['ocr_agreement']))
             self.application.bundles[package['package_id'],package['revision']]=(bundle,package)
         finally:store.close()
 
@@ -378,7 +465,7 @@ class IntakeManager:
                     job.update(status='launching',attempt=job['attempt']+1,output='workflow-'+str(job['attempt']+1),pid=None,process_token=None)
                     self.save(store,job)
                 if self.runner:
-                    with store.atomic_batch():job['status']='processing';self.save(store,job)
+                    with store.atomic_batch():job.update(status='processing',started_at_epoch=time.time(),started_at_utc=now());self.save(store,job)
                     bundle=self.runner(job,files,folder)
                     self.publish(job_id,bundle)
                     return
@@ -401,7 +488,7 @@ class IntakeManager:
                     raise
                 self.children[job_id]=child
                 job.update(status='processing',pid=child.pid,process_token=process_token(child.pid),
-                           started_at_epoch=time.time())
+                           started_at_epoch=time.time(),started_at_utc=now())
                 with store.atomic_batch():self.save(store,job)
             finally:store.close()
         elif job['status']=='launching':

@@ -269,6 +269,13 @@ def make_handler(application):
                         for package in result['packages']:
                             package['source_available']=(package['package_id'],package['revision']) in application.bundles
                         result['mode']='Local pilot: declared roles, no user authentication'
+                    elif url.path=='/api/metrics/ai-performance':
+                        store.db.execute('BEGIN')
+                        cid=param('case_id') if 'case_id' in params else None
+                        limit=int(param('limit')) if 'limit' in params else 200
+                        if not 1<=limit<=1000:
+                            raise ValueError('Audit event limit must be between 1 and 1000')
+                        result=store.ai_performance_metrics(case_id=cid,intakes=application.intakes,audit_limit=limit)
                     elif url.path=='/api/crf/knowledge':
                         result=read_knowledge(store.db,param('version')) if 'version' in params else knowledge_library(store.db)
                     elif url.path=='/api/crf':

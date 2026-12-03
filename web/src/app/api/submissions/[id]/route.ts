@@ -87,6 +87,8 @@ export async function PATCH(
       action: "submission.updated",
       targetType: "crf_submission",
       targetId: updated.dbSubmissionId,
+      patientProfileId: updated.patientProfileId ?? null,
+      studyId: updated.record.studyId ?? null,
       ipAddress: extractClientIp(request.headers),
       userAgent: extractUserAgent(request.headers),
       metadata: {

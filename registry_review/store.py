@@ -382,6 +382,19 @@ class ReviewStore(SourceReviews):
                     observations=observations,selection_policy='explicit_human_decisions_preserve_measurements',
                     identity_status='confirmed_document_associations_only')
 
+    def intake_records(self,*,case_id=None):
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='patient_intakes'").fetchone():
+            return []
+        if case_id is not None:
+            rows=self.db.execute('SELECT payload FROM patient_intakes WHERE case_id=? ORDER BY rowid DESC',(case_id,))
+        else:
+            rows=self.db.execute('SELECT payload FROM patient_intakes ORDER BY rowid DESC')
+        return [json.loads(r[0]) for r in rows]
+
+    def ai_performance_metrics(self,*,case_id=None,intakes=None,audit_limit=200):
+        from .metrics import compute_ai_performance_metrics
+        return compute_ai_performance_metrics(self,case_id=case_id,intakes=intakes,audit_limit=audit_limit)
+
     def summary(self):
         return dict(cases=[json.loads(r[0]) for r in self.db.execute('SELECT payload FROM registry_cases ORDER BY registry_code')],
             encounters=[json.loads(r[0]) for r in self.db.execute('SELECT payload FROM registry_encounters')],

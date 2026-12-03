@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 import json
 import re
 from threading import Lock, Thread
+import time
 
 from ocr_pool.llm import configuration, request_json
 from registry_export.mapping import context_blocks, review_layout
@@ -350,6 +351,63 @@ def latest(store, kind, case_id, snapshot=None):
     return None
 
 
+CRF_ORIGINS = ('source', 'llm_suggestion', 'knowledge_rule', 'manual_entry', 'manual_crf')
+
+
+def crf_edit_summary(values, fields=None, previous_values=None):
+    """PII-free origin and edit breakdown for a reviewed CRF snapshot."""
+    values = values or {}
+    origin_counts = {origin: 0 for origin in CRF_ORIGINS}
+    edited_slot_codes = []
+    for slot, item in values.items():
+        origin = (item or {}).get('origin') or 'unknown'
+        origin_counts[origin] = origin_counts.get(origin, 0) + 1
+        if origin in {'manual_entry', 'manual_crf'}:
+            edited_slot_codes.append(slot)
+    edited_slot_codes.sort()
+
+    ai_proposed_slots = 0
+    ai_accepted_slots = 0
+    ai_overridden_slots = 0
+    overridden_slot_codes = []
+    if fields:
+        for field in fields:
+            proposal = field.get('proposal')
+            if not proposal:
+                continue
+            proposal_origin = proposal.get('origin')
+            if proposal_origin in {'knowledge_rule', 'calculated', 'no_evidence'}:
+                continue
+            ai_proposed_slots += 1
+            slot = field['slot']
+            if slot in values:
+                chosen_origin = values[slot].get('origin')
+                if chosen_origin == 'llm_suggestion':
+                    ai_accepted_slots += 1
+                elif chosen_origin in {'manual_crf', 'manual_entry', 'source'}:
+                    ai_overridden_slots += 1
+                    overridden_slot_codes.append(slot)
+
+    summary = dict(
+        total_slots=len(values),
+        origin_counts=origin_counts,
+        edited_slots=len(edited_slot_codes),
+        edited_slot_codes=edited_slot_codes,
+        ai_proposed_slots=ai_proposed_slots,
+        ai_accepted_slots=ai_accepted_slots,
+        ai_overridden_slots=ai_overridden_slots,
+        overridden_slot_codes=sorted(overridden_slot_codes),
+    )
+    if previous_values is not None:
+        summary['changed_from_previous'] = sum(
+            1 for slot, item in values.items()
+            if slot not in previous_values
+            or (item.get('value'), item.get('origin')) != (
+                previous_values[slot].get('value'), previous_values[slot].get('origin'))
+        )
+    return summary
+
+
 class CRFReview:
     def __init__(self, application):
         self.application = application
@@ -547,9 +605,13 @@ class CRFReview:
             self.jobs[case_id] = dict(status='running')
 
         def work():
+            started_at_utc = now()
+            started_mono = time.monotonic()
             try:
                 rows, model, usage = request_suggestions(config, facts, targets)
                 suggestions = {item['slot']: item for item in checked_suggestions(rows, targets, index, facts)}
+                duration_ms = round(max(0.0, (time.monotonic() - started_mono) * 1000), 2)
+                completed_at_utc = now()
                 writer = ReviewStore(self.application.database)
                 try:
                     with writer.atomic_batch():
@@ -559,6 +621,8 @@ class CRFReview:
                         writer.registry._audit('crf_suggestions_generated', dict(case_id=case_id,
                             source_snapshot=snapshot, suggestions=suggestions, model=model, usage=usage,
                             prompt_version=PROMPT_VERSION, input_sha256=digest([facts, targets]),
+                            started_at_utc=started_at_utc, completed_at_utc=completed_at_utc,
+                            duration_ms=duration_ms,
                             counts=dict(facts=len(facts), returned=len(rows), kept=len(suggestions))))
                 finally:
                     writer.close()
@@ -624,8 +688,9 @@ class CRFReview:
                              previous['reviewer'], previous.get('scores')) == (
                     source_snapshot, draft_sha256, values, reviewer, score_record):
                 return previous
+            edit_summary = crf_edit_summary(values, view['fields'], previous['values'] if previous else None)
             receipt = dict(case_id=case_id, source_snapshot=source_snapshot, draft_sha256=draft_sha256,
-                           reviewer=reviewer, reviewed_at=now(), values=values,
+                           reviewer=reviewer, reviewed_at=now(), values=values, edit_summary=edit_summary,
                            sources={sid: view['sources'][sid] for item in values.values() for sid in item['sources']})
             if score_record is not None:
                 receipt['scores'] = score_record

@@ -10,7 +10,18 @@
  */
 import { and, eq } from "drizzle-orm";
 import { getDb, type DatabaseClient } from "@/db";
-import { crfSubmissions, uploadedDocuments, type PipelineStatus } from "@/db/schema";
+import {
+  crfSubmissions,
+  patientProfiles,
+  uploadedDocuments,
+  type PipelineStatus,
+} from "@/db/schema";
+import {
+  safeDecryptStudyId,
+  upsertAiPipelineRun,
+  type PythonAiPerformanceResponse,
+} from "@/lib/aiTelemetry";
+import { writeAuditLog } from "@/lib/audit";
 import { readDocumentBytes } from "@/lib/documentVault";
 import { callPipeline } from "@/lib/pipeline";
 
@@ -66,6 +77,50 @@ function raw(bytes: Buffer): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+export interface AutomaticPlansMetricsResult {
+  plans: Record<string, unknown>[] | null;
+  deidDurationMs: number;
+  deidHeldCount: number;
+}
+
+export async function automaticPlansWithMetrics(
+  images: IntakeImage[],
+  call: PipelineCall,
+  { pollMs = 3000, timeoutMs = 10 * 60 * 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }: PlanOptions = {},
+): Promise<AutomaticPlansMetricsResult> {
+  const wallStart = Date.now();
+  const jobs = [];
+  for (const image of images) {
+    jobs.push(await call("POST", "/api/privacy-proposals", { sha256: image.sha256 }, { raw: raw(image.bytes) }));
+  }
+  const deadline = Date.now() + timeoutMs;
+  const plans: Record<string, unknown>[] = [];
+  let heldCount = 0;
+  let proposalMsSum = 0;
+  let hasProposalMs = false;
+  for (let job of jobs) {
+    while (job.status === "queued" || job.status === "processing") {
+      if (Date.now() > deadline) throw new Error("Privacy proposals did not finish in time.");
+      await sleep(pollMs);
+      job = await call("GET", "/api/privacy-proposals", { job_id: String(job.job_id) });
+    }
+    if (typeof job.duration_ms === "number" && Number.isFinite(job.duration_ms)) {
+      proposalMsSum += job.duration_ms;
+      hasProposalMs = true;
+    }
+    const plan = job.status === "completed" ? (job.automatic_plan as Record<string, unknown> | null) : null;
+    if (!plan) heldCount += 1;
+    else plans.push(plan);
+  }
+  const wallMs = Math.max(0, Date.now() - wallStart);
+  const deidDurationMs = hasProposalMs ? Math.max(wallMs, Math.round(proposalMsSum)) : wallMs;
+  return {
+    plans: heldCount > 0 ? null : plans,
+    deidDurationMs,
+    deidHeldCount: heldCount,
+  };
+}
+
 /**
  * The automatic privacy plan for every image, or null when any image needs a
  * person to review what would be sent.
@@ -73,38 +128,28 @@ function raw(bytes: Buffer): ArrayBuffer {
 export async function automaticPlans(
   images: IntakeImage[],
   call: PipelineCall,
-  { pollMs = 3000, timeoutMs = 10 * 60 * 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }: PlanOptions = {},
+  options: PlanOptions = {},
 ): Promise<Record<string, unknown>[] | null> {
-  const jobs = [];
-  for (const image of images) {
-    jobs.push(await call("POST", "/api/privacy-proposals", { sha256: image.sha256 }, { raw: raw(image.bytes) }));
-  }
-  const deadline = Date.now() + timeoutMs;
-  const plans: Record<string, unknown>[] = [];
-  let held = false;
-  for (let job of jobs) {
-    while (job.status === "queued" || job.status === "processing") {
-      if (Date.now() > deadline) throw new Error("Privacy proposals did not finish in time.");
-      await sleep(pollMs);
-      job = await call("GET", "/api/privacy-proposals", { job_id: String(job.job_id) });
-    }
-    const plan = job.status === "completed" ? (job.automatic_plan as Record<string, unknown> | null) : null;
-    if (!plan) held = true;
-    else plans.push(plan);
-  }
-  return held ? null : plans;
+  const { plans } = await automaticPlansWithMetrics(images, call, options);
+  return plans;
 }
 
-export type SendResult = { status: "privacy_review" } | { status: "processing"; intakeId: string };
+export type SendResult =
+  | { status: "privacy_review" }
+  | { status: "processing"; intakeId: string };
 
-export async function sendToPipeline(
+export type SendWithMetricsResult =
+  | { status: "privacy_review"; deidDurationMs: number; deidHeldCount: number }
+  | { status: "processing"; intakeId: string; deidDurationMs: number; deidHeldCount: number };
+
+export async function sendToPipelineWithMetrics(
   submissionId: string,
   images: IntakeImage[],
   call: PipelineCall,
   options: PlanOptions & { engine?: string } = {},
-): Promise<SendResult> {
-  const plans = await automaticPlans(images, call, options);
-  if (!plans) return { status: "privacy_review" };
+): Promise<SendWithMetricsResult> {
+  const { plans, deidDurationMs, deidHeldCount } = await automaticPlansWithMetrics(images, call, options);
+  if (!plans) return { status: "privacy_review", deidDurationMs, deidHeldCount };
   if (plans.every((plan) => plan.skip === true)) {
     throw new Error("Không có ảnh nào chứa kết quả để trích xuất.");
   }
@@ -129,7 +174,19 @@ export async function sendToPipeline(
     await call("POST", "/api/intakes/image", { job_id: jobId, file_id: image.fileId, name }, { raw: raw(image.bytes) });
   }
   await call("POST", "/api/intakes/start", {}, { json: { job_id: jobId, retry } });
-  return { status: "processing", intakeId: jobId };
+  return { status: "processing", intakeId: jobId, deidDurationMs, deidHeldCount };
+}
+
+export async function sendToPipeline(
+  submissionId: string,
+  images: IntakeImage[],
+  call: PipelineCall,
+  options: PlanOptions & { engine?: string } = {},
+): Promise<SendResult> {
+  const res = await sendToPipelineWithMetrics(submissionId, images, call, options);
+  return res.status === "privacy_review"
+    ? { status: "privacy_review" }
+    : { status: "processing", intakeId: res.intakeId };
 }
 
 /** Coarse status from a backend intake job. */
@@ -159,6 +216,28 @@ export async function startSubmissionPipeline(
     return pipelineStatus;
   };
 
+  const engine = process.env.PIPELINE_ENGINE?.trim() || "gemini";
+  const startedAt = new Date();
+  let patientProfileId: string | null = null;
+  let studyId: string | null = null;
+  try {
+    const [subMeta] = await db
+      .select({
+        profileId: patientProfiles.id,
+        studyIdEncrypted: patientProfiles.studyIdEncrypted,
+      })
+      .from(crfSubmissions)
+      .innerJoin(patientProfiles, eq(crfSubmissions.patientProfileId, patientProfiles.id))
+      .where(eq(crfSubmissions.id, submissionId))
+      .limit(1);
+    if (subMeta) {
+      patientProfileId = subMeta.profileId;
+      studyId = safeDecryptStudyId(subMeta.studyIdEncrypted, subMeta.profileId);
+    }
+  } catch {
+    // Non-fatal; run record can still be created.
+  }
+
   try {
     const documents = await db
       .select()
@@ -175,10 +254,53 @@ export async function startSubmissionPipeline(
         bytes: await readDocumentBytes(document),
       });
     }
-    const result = await sendToPipeline(submissionId, images, call, options);
-    if (result.status === "privacy_review") return await finish("privacy_review");
+    const result = await sendToPipelineWithMetrics(submissionId, images, call, options);
+    if (result.status === "privacy_review") {
+      await upsertAiPipelineRun(
+        {
+          submissionId,
+          patientProfileId,
+          studyId,
+          engine,
+          status: "privacy_review",
+          documentCount: images.length,
+          deidDurationMs: result.deidDurationMs ?? null,
+          deidHeldCount: result.deidHeldCount ?? 1,
+          startedAt,
+        },
+        db,
+      );
+      return await finish("privacy_review");
+    }
+    await upsertAiPipelineRun(
+      {
+        submissionId,
+        patientProfileId,
+        studyId,
+        pipelineIntakeId: result.intakeId,
+        engine,
+        status: "processing",
+        documentCount: images.length,
+        deidDurationMs: result.deidDurationMs ?? null,
+        deidHeldCount: result.deidHeldCount ?? 0,
+        startedAt,
+      },
+      db,
+    );
     return await finish("processing", { pipelineIntakeId: result.intakeId });
   } catch (error) {
+    await upsertAiPipelineRun(
+      {
+        submissionId,
+        patientProfileId,
+        studyId,
+        engine,
+        status: "failed",
+        startedAt,
+        completedAt: new Date(),
+      },
+      db,
+    ).catch(() => {});
     return await finish("failed", { pipelineError: String((error as Error).message ?? error).slice(0, 500) });
   }
 }
@@ -189,16 +311,49 @@ export async function refreshPipelineStatuses({
   call = defaultPipelineCall,
 }: { db?: DatabaseClient; call?: PipelineCall } = {}): Promise<number> {
   const pending = await db
-    .select({ id: crfSubmissions.id, intakeId: crfSubmissions.pipelineIntakeId })
+    .select({
+      id: crfSubmissions.id,
+      intakeId: crfSubmissions.pipelineIntakeId,
+      patientProfileId: crfSubmissions.patientProfileId,
+      studyIdEncrypted: patientProfiles.studyIdEncrypted,
+    })
     .from(crfSubmissions)
+    .innerJoin(patientProfiles, eq(crfSubmissions.patientProfileId, patientProfiles.id))
     .where(eq(crfSubmissions.pipelineStatus, "processing"));
   if (!pending.length) return 0;
   const listing = await call("GET", "/api/intakes");
   const jobs = new Map(
-    ((listing.jobs as { job_id: string; status: string; error?: string | null; case_id?: string | null }[] | undefined) ?? []).map(
-      (job) => [job.job_id, job],
-    ),
+    ((listing.jobs as {
+      job_id: string;
+      status: string;
+      error?: string | null;
+      case_id?: string | null;
+      engine?: string | null;
+      ocr_duration_ms?: number | null;
+      deid_duration_ms?: number | null;
+      ai_extraction_duration_ms?: number | null;
+      total_duration_ms?: number | null;
+      observations?: number;
+    }[] | undefined) ?? []).map((job) => [job.job_id, job]),
   );
+
+  let metricsResponse: PythonAiPerformanceResponse | null = null;
+  try {
+    const rawMetrics = await call("GET", "/api/metrics/ai-performance");
+    if (rawMetrics && Array.isArray(rawMetrics.intakes)) {
+      metricsResponse = rawMetrics as unknown as PythonAiPerformanceResponse;
+    }
+  } catch {
+    // Gracefully handle offline or legacy Python backend without /api/metrics/ai-performance.
+  }
+
+  const intakeMetricsByJob = new Map(
+    (metricsResponse?.intakes ?? []).map((item) => [item.job_id, item]),
+  );
+  const caseMetricsById = new Map(
+    (metricsResponse?.cases ?? []).map((item) => [item.case_id, item]),
+  );
+
   let changed = 0;
   for (const row of pending) {
     const job = row.intakeId ? jobs.get(row.intakeId) : undefined;
@@ -209,6 +364,71 @@ export async function refreshPipelineStatuses({
       .update(crfSubmissions)
       .set({ pipelineStatus: next, pipelineError: next === "failed" ? String(job.error ?? job.status).slice(0, 500) : null })
       .where(eq(crfSubmissions.id, row.id));
+
+    const intakeMetric = intakeMetricsByJob.get(job.job_id);
+    const caseId = job.case_id ?? intakeMetric?.case_id ?? null;
+    const caseMetric = caseId ? caseMetricsById.get(caseId) : undefined;
+    const studyId = safeDecryptStudyId(row.studyIdEncrypted, row.patientProfileId);
+    const agreement = intakeMetric?.ocr_agreement;
+    const obsMetrics = caseMetric?.observation_metrics;
+    const reviewedObs = obsMetrics
+      ? obsMetrics.accepted_unchanged + obsMetrics.corrected + obsMetrics.rejected
+      : 0;
+
+    const runId = await upsertAiPipelineRun(
+      {
+        submissionId: row.id,
+        patientProfileId: row.patientProfileId,
+        studyId,
+        pipelineIntakeId: job.job_id,
+        pipelineCaseId: caseId,
+        engine: intakeMetric?.engine ?? job.engine ?? (process.env.PIPELINE_ENGINE?.trim() || "gemini"),
+        modelName: intakeMetric?.model ?? caseMetric?.latest_model ?? null,
+        status: next === "completed" ? "completed" : "failed",
+        documentCount: intakeMetric?.uploaded_files ?? intakeMetric?.expected_files,
+        ocrDurationMs: intakeMetric?.ocr_duration_ms ?? job.ocr_duration_ms ?? null,
+        deidDurationMs: intakeMetric?.deid_duration_ms ?? job.deid_duration_ms ?? undefined,
+        aiExtractionDurationMs: intakeMetric?.ai_extraction_duration_ms ?? job.ai_extraction_duration_ms ?? null,
+        totalDurationMs: intakeMetric?.total_duration_ms ?? job.total_duration_ms ?? null,
+        deidBlockedCount: intakeMetric?.deid_blocked_count ?? 0,
+        extractedFieldCount: intakeMetric?.observations ?? job.observations ?? obsMetrics?.total ?? 0,
+        ocrAgreementCount: Number(agreement?.match ?? 0),
+        ocrDisagreementCount: Math.max(
+          Number(agreement?.mismatch ?? 0),
+          Number(agreement?.disagreements ?? 0),
+        ),
+        reviewedFieldCount: reviewedObs,
+        unchangedFieldCount: obsMetrics?.accepted_unchanged ?? 0,
+        editedFieldCount: obsMetrics?.corrected ?? 0,
+        completedAt: new Date(),
+      },
+      db,
+    );
+
+    await writeAuditLog(
+      {
+        actorRole: "system",
+        action: "ai_performance.pipeline_run_recorded",
+        targetType: "ai_pipeline_run",
+        targetId: runId,
+        patientProfileId: row.patientProfileId,
+        studyId,
+        metadata: {
+          submissionId: row.id,
+          pipelineIntakeId: job.job_id,
+          pipelineCaseId: caseId,
+          status: next,
+          engine: intakeMetric?.engine ?? job.engine ?? null,
+          modelName: intakeMetric?.model ?? caseMetric?.latest_model ?? null,
+          ocrDurationMs: intakeMetric?.ocr_duration_ms ?? job.ocr_duration_ms ?? null,
+          deidDurationMs: intakeMetric?.deid_duration_ms ?? job.deid_duration_ms ?? null,
+          aiExtractionDurationMs: intakeMetric?.ai_extraction_duration_ms ?? job.ai_extraction_duration_ms ?? null,
+          totalDurationMs: intakeMetric?.total_duration_ms ?? job.total_duration_ms ?? null,
+        },
+      },
+      db,
+    );
+
     changed += 1;
   }
   return changed;
